@@ -217,6 +217,7 @@ namespace QuickGPS
         int lastCallCheck;
         bool callCheckBroken;
         string lastCallReason = "";
+        readonly HashSet<int> loggedMarkers = new HashSet<int>();
         int secondToneAt;      // arrival chime: when to play its second tone (0 = none)
         readonly List<SavedPlace> savedPlaces = new List<SavedPlace>();
 
@@ -1418,9 +1419,13 @@ namespace QuickGPS
                     m.Y = pos.Y;
                     m.Distance = Distance(me, pos);
                     m.OnVehicle = b.Type == BlipType.Vehicle;
+                    m.IsMeeting = icon == BlipIcon.Activity_Date || MissionLabels.ContainsKey(icon);
                     m.Ignore = icon == BlipIcon.Misc_Waypoint || icon == BlipIcon.Misc_Player || icon == BlipIcon.Misc_North
-                        || IsRouteMarker(b, icon, pos) || ServiceLabels.ContainsKey(icon) || !PlausiblePosition(pos);
+                        || IsRouteMarker(b, icon, pos) || (ServiceLabels.ContainsKey(icon) && !m.IsMeeting) || !PlausiblePosition(pos)
+                        || (b.Type == BlipType.Ped && !m.IsMeeting && Player.WantedLevel > 0);   // the police
                     markers.Add(m);
+                    if (logCalls && loggedMarkers.Add(id))
+                        LogLine("  marker: icon " + icon + ", type " + b.Type + ", colour " + b.Color + ", at " + pos.X.ToString("0") + ", " + pos.Y.ToString("0") + ", " + m.Distance.ToString("0") + " m" + (m.Ignore ? ", ignored" : ""));
                 }
 
                 CallMarker target = autoRoute.Check(Environment.TickCount, markers, hasWaypoint || (routeBlip != null && !routeIsAuto));
@@ -1453,10 +1458,15 @@ namespace QuickGPS
         {
             if (!logCalls || autoRoute.Reason == lastCallReason) return;
             lastCallReason = autoRoute.Reason;
-            string line = DateTime.Now.ToString("HH:mm:ss") + " " + autoRoute.Reason;
+            string line = autoRoute.Reason;
             if (target != null) line += ": icon " + target.Icon + ", type " + target.Type + ", at " + target.Position.X.ToString("0") + ", " + target.Position.Y.ToString("0");
+            LogLine(line);
+        }
+
+        static void LogLine(string text)
+        {
             string path = System.IO.Path.Combine(System.IO.Path.Combine(Environment.CurrentDirectory, "scripts"), "QuickGPS_calls.txt");
-            System.IO.File.AppendAllText(path, line + Environment.NewLine);
+            System.IO.File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + " " + text + Environment.NewLine);
         }
 
         static readonly string[] DirectionNames = { "ahead", "ahead-left", "left", "behind-left", "behind", "behind-right", "right", "ahead-right" };

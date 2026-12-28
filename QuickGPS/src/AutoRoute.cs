@@ -14,6 +14,7 @@ namespace QuickGPS
     {
         public int Id;            // stays the same as long as the marker exists
         public bool Ignore;       // shops, the player's own waypoint, QuickGPS's marker
+        public bool IsMeeting;    // a date or a named person, so surely what the call was about
         public bool OnVehicle;
         public float X, Y;
         public float Distance;    // from the player
@@ -23,6 +24,7 @@ namespace QuickGPS
     {
         public const int AfterCallMs = 20000;   // how long after a call a new marker still belongs to it
         public const int SettleMs = 1000;       // a new marker is watched this long before it's used
+        public const int OtherMarkerMs = 4000;  // any other marker has to wait this long after the call for a better one
         const float NearM = 60.0f;              // closer than this, no route is needed
         const float DrivingM = 3.0f;            // a vehicle that moved this far is coming to the player
 
@@ -102,9 +104,10 @@ namespace QuickGPS
                     Skip(m, "vehicle is coming to the player");
                     continue;
                 }
-                if (best == null || m.Distance < best.Distance) best = m;
+                if (best == null || (m.IsMeeting && !best.IsMeeting) || (m.IsMeeting == best.IsMeeting && m.Distance < best.Distance)) best = m;
             }
             if (best == null) return null;
+            if (!best.IsMeeting && (wasCalling || unchecked(now - callEnded) < OtherMarkerMs)) return null;
             watching = false;   // one route per call
             if (hasRoute)
             {
