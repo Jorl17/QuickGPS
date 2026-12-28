@@ -46,6 +46,7 @@ namespace QuickGPS
         const string SectionSaved = "SAVED PLACES";
         const string SectionSettings = "SETTINGS";
         const string SaveRowLabel = "+ Save this spot";
+        const string CallSettingLabel = "Route after a phone call: ";
 
         class Entry
         {
@@ -55,6 +56,7 @@ namespace QuickGPS
             public float Distance;
             public string DistanceText;   // formatted once per refresh, not every frame
             public bool IsHotkeySetting;
+            public bool IsCallSetting;    // SETTINGS row for RouteAfterCall
             public bool IsSaveRow;        // "+ Save this spot"
             public bool IsSaved;          // a place the player saved
             public Blip Source;           // the game's own blip for this destination
@@ -171,12 +173,14 @@ namespace QuickGPS
         int holdMs;
         int servicesPerKind, lowHealth;
         bool smartSorting, playSounds, rumble, followTargets;
+        bool routeAfterCall, logCalls;
 
         // Timings (ms). A full blip scan asks the game about every sprite id, so it only runs when the
         // menu opens and every few seconds; in between, distances are refreshed from the blips found.
         const int FullScanMs = 3000;
         const int RefreshMs = 250;
         const int RouteUpdateMs = 100;
+        const int CallCheckMs = 250;
 
         // State. Times are Environment.TickCount values (cheap, wrap-safe when subtracted).
         volatile bool menuOpen;
@@ -208,6 +212,11 @@ namespace QuickGPS
         Blip routeBlip;        // QuickGPS's own destination marker
         Blip routeSource;      // the game's blip the route leads to (followed if it moves)
         int lastFollow;
+        bool routeIsAuto;      // set after a phone call, not picked in the menu
+        readonly AutoRoute autoRoute = new AutoRoute();
+        int lastCallCheck;
+        bool callCheckBroken;
+        string lastCallReason = "";
         int secondToneAt;      // arrival chime: when to play its second tone (0 = none)
         readonly List<SavedPlace> savedPlaces = new List<SavedPlace>();
 
@@ -247,6 +256,8 @@ namespace QuickGPS
             playSounds = Settings.GetValueBool("PlaySounds", "Settings", true);
             rumble = Settings.GetValueBool("ControllerRumble", "Settings", true);
             followTargets = Settings.GetValueBool("FollowMovingTargets", "Settings", true);
+            routeAfterCall = Settings.GetValueBool("RouteAfterCall", "Settings", true);
+            logCalls = Settings.GetValueBool("LogCalls", "Settings", false);
             LoadSavedPlaces();
 
             mouse = new MouseBlocker(selectButton, closeButton);
@@ -257,6 +268,9 @@ namespace QuickGPS
             {
                 pad = new PadInput();
                 pad.HoldMs = holdMs;
+                pad.SetHoldButtons(
+                    PadInput.ButtonFromName(Settings.GetValueString("ControllerMenuButton", "Settings", "DPadLeft"), PadInput.Left),
+                    PadInput.ButtonFromName(Settings.GetValueString("ControllerPayNSprayButton", "Settings", "DPadRight"), PadInput.Right));
             }
 
             Interval = 0;   // every frame, so input is never missed; the work per frame is kept small
@@ -330,6 +344,12 @@ namespace QuickGPS
                     if (Since(lastFullScan) >= FullScanMs) Rebuild();
                     else if (Since(lastRefresh) >= RefreshMs) RefreshDistances();
                 }
+            }
+
+            if (routeAfterCall && !callCheckBroken && Since(lastCallCheck) >= CallCheckMs)
+            {
+                lastCallCheck = Environment.TickCount;
+                CheckCall(me.Position);
             }
 
             if (Since(lastRouteUpdate) >= RouteUpdateMs)
@@ -479,6 +499,14 @@ namespace QuickGPS
                 capturingHotkey = true;
                 return;
             }
+            if (e.IsCallSetting)
+            {
+                routeAfterCall = !routeAfterCall;
+                if (!SaveSetting("RouteAfterCall", routeAfterCall ? "true" : "false"))
+                    Notify("QuickGPS: could not save to QuickGPS.ini");
+                Rebuild();
+                return;
+            }
             if (e.IsSaveRow)
             {
                 SaveCurrentSpot();
@@ -621,12 +649,12 @@ namespace QuickGPS
             hotkeyWasDown = true;   // the new key is held right now; don't let it toggle the menu
             holdUsed = true;
             capturingHotkey = false;
-            Notify(SaveHotkey(k) ? "QuickGPS: hotkey set to " + k : "QuickGPS: hotkey set to " + k + " (could not save to QuickGPS.ini)");
+            Notify(SaveSetting("Hotkey", k.ToString()) ? "QuickGPS: hotkey set to " + k : "QuickGPS: hotkey set to " + k + " (could not save to QuickGPS.ini)");
             Rebuild();
         }
 
-        // Rewrites only the Hotkey= line so the comments in QuickGPS.ini survive.
-        bool SaveHotkey(Keys k)
+        // Rewrites only the line of this setting so the comments in QuickGPS.ini survive.
+        bool SaveSetting(string name, string value)
         {
             try
             {
@@ -637,15 +665,15 @@ namespace QuickGPS
                     for (int i = 0; i < lines.Length; i++)
                     {
                         string t = lines[i].Trim();
-                        if (t.StartsWith("Hotkey", StringComparison.OrdinalIgnoreCase) && t.Substring(6).TrimStart().StartsWith("="))
+                        if (t.StartsWith(name, StringComparison.OrdinalIgnoreCase) && t.Substring(name.Length).TrimStart().StartsWith("="))
                         {
-                            lines[i] = "Hotkey=" + k;
+                            lines[i] = name + "=" + value;
                             System.IO.File.WriteAllLines(path, lines);
                             return true;
                         }
                     }
                 }
-                Settings.SetValue("Hotkey", "Settings", k);
+                Settings.SetValue(name, "Settings", value);
                 return Settings.Save();
             }
             catch
@@ -848,6 +876,11 @@ namespace QuickGPS
             hk.Section = SectionSettings;
             hk.IsHotkeySetting = true;
             result.Add(hk);
+            Entry call = new Entry();
+            call.Label = CallSettingLabel + (routeAfterCall ? "on" : "off");
+            call.Section = SectionSettings;
+            call.IsCallSetting = true;
+            result.Add(call);
             Publish(result);
         }
 
@@ -909,7 +942,7 @@ namespace QuickGPS
             for (int i = 0; i < entries.Count; i++)
             {
                 Entry old = entries[i];
-                if (old.IsHotkeySetting || old.IsSaveRow)
+                if (old.IsHotkeySetting || old.IsCallSetting || old.IsSaveRow)
                 {
                     result.Add(old);
                     continue;
@@ -956,8 +989,9 @@ namespace QuickGPS
                 float bestD = float.MaxValue;
                 for (int i = 0; i < list.Count; i++)
                 {
-                    if (list[i].Section != was.Section || list[i].Label != was.Label) continue;
-                    float d = was.IsHotkeySetting || was.IsSaveRow ? 0.0f : Distance(list[i].Position, was.Position);
+                    if (list[i].Section != was.Section || list[i].IsCallSetting != was.IsCallSetting) continue;
+                    if (list[i].Label != was.Label && !was.IsCallSetting) continue;   // its label changes
+                    float d = was.IsHotkeySetting || was.IsCallSetting || was.IsSaveRow ? 0.0f : Distance(list[i].Position, was.Position);
                     if (d < bestD)
                     {
                         bestD = d;
@@ -987,7 +1021,7 @@ namespace QuickGPS
                 v.Lines.Add(l);
             }
             int destinations = 0;
-            foreach (Entry e in v.Entries) if (!e.IsHotkeySetting && !e.IsSaveRow) destinations++;
+            foreach (Entry e in v.Entries) if (!e.IsHotkeySetting && !e.IsCallSetting && !e.IsSaveRow) destinations++;
             v.HasDestinations = destinations > 0;
 
             entries = list;
@@ -1001,6 +1035,7 @@ namespace QuickGPS
             int sa = SectionOrder(a.Section), sb = SectionOrder(b.Section);
             if (sa != sb) return sa.CompareTo(sb);
             if (a.IsSaveRow != b.IsSaveRow) return a.IsSaveRow ? 1 : -1;
+            if (a.IsCallSetting != b.IsCallSetting) return a.IsCallSetting ? 1 : -1;
             return a.Distance.CompareTo(b.Distance);
         }
 
@@ -1273,6 +1308,7 @@ namespace QuickGPS
             }
             routeBlip = null;
             routeSource = null;
+            routeIsAuto = false;
             routeLabel = null;
             routeHint = null;
         }
@@ -1287,6 +1323,7 @@ namespace QuickGPS
                 return;
             }
             FollowTarget();
+            if (routeBlip == null) return;
             float dist = Distance(me, routeTarget);
             if (dist < arriveDistance)
             {
@@ -1306,9 +1343,11 @@ namespace QuickGPS
             if (routeSource == null || Since(lastFollow) < 1500) return;
             if (!Game.Exists(routeSource))
             {
+                if (routeIsAuto) ClearRoute();   // e.g. the friend got in, or the meeting was cancelled
                 routeSource = null;   // e.g. the encounter started; keep the marker where it is
                 return;
             }
+            if (!followTargets) return;
             Vector3 now = routeSource.Position;
             if (!PlausiblePosition(now) || Distance(now, routeTarget) < 20.0f) return;
             lastFollow = Environment.TickCount;
@@ -1324,6 +1363,100 @@ namespace QuickGPS
             }
             routeBlip = moved;
             routeTarget = now;
+        }
+
+        // ---------------------------------------------------------------- route after a phone call
+
+        // Every blip by the game's own number for it. A Blip object can be a new one after each scan, so it
+        // doesn't tell whether a blip was there before.
+        Dictionary<int, Blip> ScanBlipsById()
+        {
+            Dictionary<int, Blip> all = new Dictionary<int, Blip>();
+            for (int sprite = 0; sprite <= maxSprite; sprite++)
+            {
+                List<int> ids = new List<int>();
+                int id = GTA.Native.Function.Call<int>("GET_FIRST_BLIP_INFO_ID", sprite);
+                while (ids.Count < 1000 && GTA.Native.Function.Call<bool>("DOES_BLIP_EXIST", id))
+                {
+                    ids.Add(id);
+                    id = GTA.Native.Function.Call<int>("GET_NEXT_BLIP_INFO_ID", sprite);
+                }
+                if (ids.Count == 0) continue;
+                Blip[] found = Blip.GetAllBlipsOfType((BlipType)sprite);   // the same blips in the same order
+                if (found.Length != ids.Count) continue;
+                for (int i = 0; i < found.Length; i++)
+                    if (found[i] != null) all[ids[i]] = found[i];
+            }
+            return all;
+        }
+
+        // Sets a route to the marker that the game adds when a meeting is arranged on the phone.
+        void CheckCall(Vector3 me)
+        {
+            try
+            {
+                bool calling = GTA.Native.Function.Call<bool>("IS_MOBILE_PHONE_CALL_ONGOING");
+                if (!autoRoute.Update(Environment.TickCount, calling, Player.isOnMission))
+                {
+                    LogCall(null);
+                    return;
+                }
+
+                List<CallMarker> markers = new List<CallMarker>();
+                Dictionary<int, Blip> byId = ScanBlipsById();
+                bool hasWaypoint = false;
+                foreach (KeyValuePair<int, Blip> pair in byId)
+                {
+                    int id = pair.Key;
+                    Blip b = pair.Value;
+                    BlipIcon icon = b.Icon;
+                    if (icon == BlipIcon.Misc_Waypoint) hasWaypoint = true;
+                    Vector3 pos = b.Position;
+                    CallMarker m = new CallMarker();
+                    m.Id = id;
+                    m.X = pos.X;
+                    m.Y = pos.Y;
+                    m.Distance = Distance(me, pos);
+                    m.OnVehicle = b.Type == BlipType.Vehicle;
+                    m.Ignore = icon == BlipIcon.Misc_Waypoint || icon == BlipIcon.Misc_Player || icon == BlipIcon.Misc_North
+                        || IsRouteMarker(b, icon, pos) || ServiceLabels.ContainsKey(icon) || !PlausiblePosition(pos);
+                    markers.Add(m);
+                }
+
+                CallMarker target = autoRoute.Check(Environment.TickCount, markers, hasWaypoint || (routeBlip != null && !routeIsAuto));
+                LogCall(target != null ? byId[target.Id] : null);
+                if (target == null) return;
+
+                Blip source = byId[target.Id];
+                string label;
+                bool isMission;
+                if (!Classify(source, out label, out isMission)) label = "Meeting point";
+                SetRoute(NewEntry(label, SectionMissions, source, source.Position, target.Distance));
+                routeIsAuto = routeBlip != null;
+                if (routeIsAuto) routeSource = source;   // also without FollowMovingTargets, to see when it's gone
+            }
+            catch (Exception ex)
+            {
+                callCheckBroken = true;
+                Notify("QuickGPS: route after a phone call unavailable (" + ex.Message + ")");
+            }
+        }
+
+        // QuickGPS's own marker. It can be put down again during a call, so it's recognised by where it is.
+        bool IsRouteMarker(Blip b, BlipIcon icon, Vector3 pos)
+        {
+            return routeBlip != null && icon == BlipIcon.Misc_Destination && Distance(pos, routeTarget) < 1.0f;
+        }
+
+        // With LogCalls, writes each decision to scripts\QuickGPS_calls.txt.
+        void LogCall(Blip target)
+        {
+            if (!logCalls || autoRoute.Reason == lastCallReason) return;
+            lastCallReason = autoRoute.Reason;
+            string line = DateTime.Now.ToString("HH:mm:ss") + " " + autoRoute.Reason;
+            if (target != null) line += ": icon " + target.Icon + ", type " + target.Type + ", at " + target.Position.X.ToString("0") + ", " + target.Position.Y.ToString("0");
+            string path = System.IO.Path.Combine(System.IO.Path.Combine(Environment.CurrentDirectory, "scripts"), "QuickGPS_calls.txt");
+            System.IO.File.AppendAllText(path, line + Environment.NewLine);
         }
 
         static readonly string[] DirectionNames = { "ahead", "ahead-left", "left", "behind-left", "behind", "behind-right", "right", "ahead-right" };
@@ -1904,10 +2037,28 @@ namespace QuickGPS
         static extern bool VirtualProtect(IntPtr addr, IntPtr size, int newProtect, out int oldProtect);
 
         public const int Up = 0x0001, Down = 0x0002, Left = 0x0004, Right = 0x0008, A = 0x1000, B = 0x2000, X = 0x4000;
-        const int Used = Up | Down | Left | Right | A | B | X;
-        // Buttons that do something when held while the menu is closed: D-pad left opens the menu,
-        // D-pad right routes to the nearest Pay 'n' Spray. Short presses are passed on to the game as a tap.
-        static readonly int[] HoldButtons = { Left, Right };
+        int Used = Up | Down | Left | Right | A | B | X;
+        // Buttons that do something when held while the menu is closed: the first opens the menu, the second
+        // routes to the nearest Pay 'n' Spray (0 = none). Short presses are passed on to the game as a tap.
+        readonly int[] HoldButtons = { Left, Right };
+
+        static readonly string[] ButtonNames = { "None", "DPadUp", "DPadDown", "DPadLeft", "DPadRight", "Start", "Back", "L3", "R3", "LB", "RB", "A", "B", "X", "Y" };
+        static readonly int[] ButtonMasks = { 0, Up, Down, Left, Right, 0x0010, 0x0020, 0x0040, 0x0080, 0x0100, 0x0200, A, B, X, 0x8000 };
+
+        // The button with this name in QuickGPS.ini, or the default one when there is no such name.
+        public static int ButtonFromName(string name, int defaultButton)
+        {
+            for (int i = 0; i < ButtonNames.Length; i++)
+                if (string.Equals(ButtonNames[i], (name ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return ButtonMasks[i];
+            return defaultButton;
+        }
+
+        public void SetHoldButtons(int menu, int payNSpray)
+        {
+            HoldButtons[0] = menu;
+            HoldButtons[1] = payNSpray == menu ? 0 : payNSpray;   // one button can't do both
+            Used |= menu | payNSpray;
+        }
         const int PAGE_READWRITE = 0x04;
         const int RepeatDelayMs = 400, RepeatEveryMs = 110, TapMs = 120;
         const long StaleTicks = 15000000;   // 1.5 s without a ping = the script isn't running
@@ -1917,8 +2068,8 @@ namespace QuickGPS
         public volatile bool MenuOpen;
         public volatile bool Available;    // a pad can be read at all
         public volatile bool Blocking;     // the game's pad reads go through the filter
-        public volatile int HoldStart;     // TickCount when D-pad left went down (0 = not holding)
-        public volatile int QuickHoldStart; // same for D-pad right (quick route to a Pay 'n' Spray)
+        public volatile int HoldStart;     // TickCount when the menu button went down (0 = not holding)
+        public volatile int QuickHoldStart; // same for the button for a quick route to a Pay 'n' Spray
 
         readonly XInputGetStateFn filter;  // kept in a field so the GC never collects the thunk
         readonly IntPtr thunk;
@@ -2234,7 +2385,7 @@ namespace QuickGPS
                         {
                             holdDone[h, user] = true;
                             lastPadUser = user;
-                            if (btn == Left) Interlocked.Increment(ref opens);
+                            if (h == 0) Interlocked.Increment(ref opens);
                             else Interlocked.Increment(ref quicks);
                         }
                     }

@@ -35,7 +35,9 @@ Scroll to one and left click. A yellow destination marker appears on the map wit
 
 Niko keeps walking or driving while the menu is open. The game doesn't see the clicks, scroll wheel or the controller buttons the menu uses, so he won't shoot, aim, sprint, switch weapons or take out his phone. A quick tap of D-pad left or right still switches weapons (or radio stations in a car): it just happens when you let go instead of when you press.
 
-**Changing the hotkey in game:** open the menu, scroll to **SETTINGS > Change hotkey** at the bottom, left click it and press the key you want. It's saved to `QuickGPS.ini` straight away. GTA IV's own pause-menu settings can't be extended by scripts, so this option lives in the QuickGPS menu. Everything else (hold time, mouse buttons, scroll direction, miles, how many of each service, suggestions, sounds, rumble and more) is in `QuickGPS.ini`, with a comment on each line.
+**Changing the hotkey in game:** open the menu, scroll to **SETTINGS > Change hotkey** at the bottom, left click it and press the key you want. It's saved to `QuickGPS.ini` straight away. GTA IV's own pause-menu settings can't be extended by scripts, so this option lives in the QuickGPS menu. **Route after a phone call:** when you arrange to meet someone on the phone, the game puts a marker on the map but no route. QuickGPS sets the route for you and removes it when you arrive or the meeting is off. It leaves missions alone, and it doesn't replace a route or waypoint you set yourself. Switch it on or off under **SETTINGS** in the menu, or with `RouteAfterCall` in `QuickGPS.ini`.
+
+The controller buttons to hold can be changed with `ControllerMenuButton` and `ControllerPayNSprayButton` in `QuickGPS.ini`. Everything else (hold time, mouse buttons, scroll direction, miles, how many of each service, suggestions, sounds, rumble and more) is in `QuickGPS.ini`, with a comment on each line.
 
 **Saved places** are kept in `scripts\QuickGPS_places.txt`, one `name;x;y;z` per line. Each one is named after its area; rename them by editing that file.
 
