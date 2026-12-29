@@ -1294,10 +1294,7 @@ namespace QuickGPS
             lastRouteUpdate = 0;   // show the hint right away
             Tone(5, false);
 
-            bool inVehicle = false;
-            try { inVehicle = Player.Character.isInVehicle(); } catch { }
-            Notify("GPS set: " + target.Label + " (" + FormatDistance(target.Distance) + ")" +
-                (inVehicle ? "" : " - the route line shows once you're in a vehicle"));
+            Notify("GPS set: " + target.Label + " (" + FormatDistance(target.Distance) + ")");
         }
 
         void ClearRoute()
