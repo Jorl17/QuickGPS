@@ -15,6 +15,7 @@ namespace QuickGPS
         public int Id;            // stays the same as long as the marker exists
         public bool Ignore;       // shops, the player's own waypoint, QuickGPS's marker
         public bool IsMeeting;    // a date or a named person, so surely what the call was about
+        public bool IsArranged;   // a meeting that the player just agreed to, so it comes before a route chosen earlier
         public bool OnVehicle;
         public float X, Y;
         public float Distance;    // from the player
@@ -67,7 +68,8 @@ namespace QuickGPS
 
         bool started;   // the next markers are the ones from before the call
 
-        // Returns the marker to route to, or null. hasRoute: the player already chose where to go.
+        // Returns the marker to route to, or null. hasRoute: the player already chose where to go. Only an
+        // arranged meeting comes before that.
         public CallMarker Check(int now, List<CallMarker> markers, bool hasRoute)
         {
             if (!watching) return null;
@@ -104,12 +106,12 @@ namespace QuickGPS
                     Skip(m, "vehicle is coming to the player");
                     continue;
                 }
-                if (best == null || (m.IsMeeting && !best.IsMeeting) || (m.IsMeeting == best.IsMeeting && m.Distance < best.Distance)) best = m;
+                if (best == null || Rank(m) > Rank(best) || (Rank(m) == Rank(best) && m.Distance < best.Distance)) best = m;
             }
             if (best == null) return null;
             if (!best.IsMeeting && (wasCalling || unchecked(now - callEnded) < OtherMarkerMs)) return null;
             watching = false;   // one route per call
-            if (hasRoute)
+            if (hasRoute && !best.IsArranged)
             {
                 Reason = "the player already has a route";
                 return null;
@@ -117,6 +119,8 @@ namespace QuickGPS
             Reason = "route set";
             return best;
         }
+
+        static int Rank(CallMarker m) { return m.IsArranged ? 2 : m.IsMeeting ? 1 : 0; }
 
         void Skip(CallMarker m, string why)
         {

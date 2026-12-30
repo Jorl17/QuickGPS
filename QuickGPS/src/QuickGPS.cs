@@ -1417,6 +1417,7 @@ namespace QuickGPS
                     m.Distance = Distance(me, pos);
                     m.OnVehicle = b.Type == BlipType.Vehicle;
                     m.IsMeeting = icon == BlipIcon.Activity_Date || MissionLabels.ContainsKey(icon);
+                    m.IsArranged = m.IsMeeting && b.Type == BlipType.Contact;   // the marker of a stranger on the street is on a person
                     m.Ignore = icon == BlipIcon.Misc_Waypoint || icon == BlipIcon.Misc_Player || icon == BlipIcon.Misc_North
                         || IsRouteMarker(b, icon, pos) || (ServiceLabels.ContainsKey(icon) && !m.IsMeeting) || !PlausiblePosition(pos)
                         || (b.Type == BlipType.Ped && !m.IsMeeting && Player.WantedLevel > 0);   // the police
