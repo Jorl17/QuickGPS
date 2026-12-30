@@ -47,6 +47,7 @@ namespace QuickGPS
         const string SectionSettings = "SETTINGS";
         const string SaveRowLabel = "+ Save this spot";
         const string CallSettingLabel = "Route after a phone call: ";
+        const string DestinationSettingLabel = "Route to agreed places: ";
 
         class Entry
         {
@@ -57,6 +58,7 @@ namespace QuickGPS
             public string DistanceText;   // formatted once per refresh, not every frame
             public bool IsHotkeySetting;
             public bool IsCallSetting;    // SETTINGS row for RouteAfterCall
+            public bool IsDestinationSetting;   // SETTINGS row for RouteToDestinations
             public bool IsSaveRow;        // "+ Save this spot"
             public bool IsSaved;          // a place the player saved
             public Blip Source;           // the game's own blip for this destination
@@ -173,7 +175,7 @@ namespace QuickGPS
         int holdMs;
         int servicesPerKind, lowHealth;
         bool smartSorting, playSounds, rumble, followTargets;
-        bool routeAfterCall, logCalls;
+        bool routeAfterCall, routeToDestinations, logCalls;
 
         // Timings (ms). A full blip scan asks the game about every sprite id, so it only runs when the
         // menu opens and every few seconds; in between, distances are refreshed from the blips found.
@@ -181,6 +183,7 @@ namespace QuickGPS
         const int RefreshMs = 250;
         const int RouteUpdateMs = 100;
         const int CallCheckMs = 250;
+        const int DestinationCheckMs = 500;
 
         // State. Times are Environment.TickCount values (cheap, wrap-safe when subtracted).
         volatile bool menuOpen;
@@ -212,10 +215,17 @@ namespace QuickGPS
         Blip routeBlip;        // QuickGPS's own destination marker
         Blip routeSource;      // the game's blip the route leads to (followed if it moves)
         int lastFollow;
-        bool routeIsAuto;      // set after a phone call, not picked in the menu
+        bool routeIsAuto;      // set after a phone call or to an agreed place, not picked in the menu
+        bool routeIsPlace;     // set to a place that the game highlights
         readonly AutoRoute autoRoute = new AutoRoute();
         int lastCallCheck;
         bool callCheckBroken;
+        GameMarkers gameMarkers;
+        readonly HighlightedPlace highlightedPlace = new HighlightedPlace();
+        readonly MissionDestination missionDestination = new MissionDestination();
+        int lastDestinationCheck;
+        bool destinationCheckBroken;
+        string lastPlaceReason = "";
         string lastCallReason = "";
         readonly HashSet<int> loggedMarkers = new HashSet<int>();
         int secondToneAt;      // arrival chime: when to play its second tone (0 = none)
@@ -258,6 +268,7 @@ namespace QuickGPS
             rumble = Settings.GetValueBool("ControllerRumble", "Settings", true);
             followTargets = Settings.GetValueBool("FollowMovingTargets", "Settings", true);
             routeAfterCall = Settings.GetValueBool("RouteAfterCall", "Settings", true);
+            routeToDestinations = Settings.GetValueBool("RouteToDestinations", "Settings", true);
             logCalls = Settings.GetValueBool("LogCalls", "Settings", false);
             LoadSavedPlaces();
 
@@ -351,6 +362,12 @@ namespace QuickGPS
             {
                 lastCallCheck = Environment.TickCount;
                 CheckCall(me.Position);
+            }
+
+            if (routeToDestinations && !destinationCheckBroken && Since(lastDestinationCheck) >= DestinationCheckMs)
+            {
+                lastDestinationCheck = Environment.TickCount;
+                CheckDestinations(me);
             }
 
             if (Since(lastRouteUpdate) >= RouteUpdateMs)
@@ -504,6 +521,14 @@ namespace QuickGPS
             {
                 routeAfterCall = !routeAfterCall;
                 if (!SaveSetting("RouteAfterCall", routeAfterCall ? "true" : "false"))
+                    Notify("QuickGPS: could not save to QuickGPS.ini");
+                Rebuild();
+                return;
+            }
+            if (e.IsDestinationSetting)
+            {
+                routeToDestinations = !routeToDestinations;
+                if (!SaveSetting("RouteToDestinations", routeToDestinations ? "true" : "false"))
                     Notify("QuickGPS: could not save to QuickGPS.ini");
                 Rebuild();
                 return;
@@ -672,6 +697,14 @@ namespace QuickGPS
                             System.IO.File.WriteAllLines(path, lines);
                             return true;
                         }
+                    }
+                    int section = Array.FindIndex(lines, delegate(string line) { return line.Trim().Equals("[Settings]", StringComparison.OrdinalIgnoreCase); });
+                    if (section >= 0)   // the file is from a version without this setting
+                    {
+                        List<string> longer = new List<string>(lines);
+                        longer.Insert(section + 1, name + "=" + value);
+                        System.IO.File.WriteAllLines(path, longer.ToArray());
+                        return true;
                     }
                 }
                 Settings.SetValue(name, "Settings", value);
@@ -882,6 +915,11 @@ namespace QuickGPS
             call.Section = SectionSettings;
             call.IsCallSetting = true;
             result.Add(call);
+            Entry destination = new Entry();
+            destination.Label = DestinationSettingLabel + (routeToDestinations ? "on" : "off");
+            destination.Section = SectionSettings;
+            destination.IsDestinationSetting = true;
+            result.Add(destination);
             Publish(result);
         }
 
@@ -1307,6 +1345,7 @@ namespace QuickGPS
             routeBlip = null;
             routeSource = null;
             routeIsAuto = false;
+            routeIsPlace = false;
             routeLabel = null;
             routeHint = null;
         }
@@ -1419,7 +1458,7 @@ namespace QuickGPS
                     m.IsMeeting = icon == BlipIcon.Activity_Date || MissionLabels.ContainsKey(icon);
                     m.IsArranged = m.IsMeeting && b.Type == BlipType.Contact;   // the marker of a stranger on the street is on a person
                     m.Ignore = icon == BlipIcon.Misc_Waypoint || icon == BlipIcon.Misc_Player || icon == BlipIcon.Misc_North
-                        || IsRouteMarker(b, icon, pos) || (ServiceLabels.ContainsKey(icon) && !m.IsMeeting) || !PlausiblePosition(pos)
+                        || IsRouteMarker(icon, pos) || (ServiceLabels.ContainsKey(icon) && !m.IsMeeting) || !PlausiblePosition(pos)
                         || (b.Type == BlipType.Ped && !m.IsMeeting && Player.WantedLevel > 0);   // the police
                     markers.Add(m);
                     if (logCalls && loggedMarkers.Add(id))
@@ -1445,10 +1484,95 @@ namespace QuickGPS
             }
         }
 
-        // QuickGPS's own marker. It can be put down again during a call, so it's recognised by where it is.
-        bool IsRouteMarker(Blip b, BlipIcon icon, Vector3 pos)
+        // ---------------------------------------------------------------- route to agreed places and mission markers
+
+        void CheckDestinations(Ped me)
         {
-            return routeBlip != null && icon == BlipIcon.Misc_Destination && Distance(pos, routeTarget) < 1.0f;
+            try
+            {
+                if (gameMarkers == null)
+                {
+                    gameMarkers = new GameMarkers();
+                    if (!gameMarkers.Available && logCalls) LogLine("this version of the game is not known, so there are no routes to agreed places");
+                }
+                List<GameMarker> all = gameMarkers.Scan();
+                if (all == null) return;
+
+                Vector3 here = me.Position;
+                Situation s = new Situation();
+                s.KnowsGameRoute = true;
+                List<MapMarker> markers = new List<MapMarker>();
+                foreach (GameMarker g in all)
+                {
+                    BlipIcon icon = (BlipIcon)g.Icon;
+                    Vector3 pos = new Vector3(g.X, g.Y, g.Z);
+                    if (IsRouteMarker(icon, pos)) continue;
+                    if (icon == BlipIcon.Misc_Waypoint)
+                    {
+                        s.PlayerHasRoute = true;
+                        continue;
+                    }
+                    if (g.HasRoute) s.GameHasRoute = true;
+                    // Safehouses and people with missions are only on the map, not on the radar.
+                    if (g.Display != (int)BlipDisplay.ArrowAndMap && g.Display != (int)BlipDisplay.ArrowOnly) continue;
+                    MapMarker m = new MapMarker();
+                    m.Id = g.Id;
+                    m.Icon = g.Icon;
+                    m.IsPlace = ServiceLabels.ContainsKey(icon) && icon != BlipIcon.Activity_Date;
+                    m.Highlighted = !g.ShortRange;
+                    m.IsPoint = g.Type == (int)BlipType.Coordinate && PlausiblePosition(pos);
+                    m.IsObjective = !m.IsPlace && !g.Friendly && !g.ShortRange && icon != BlipIcon.Misc_Player && icon != BlipIcon.Misc_North
+                        && g.Type != (int)BlipType.Pickup && g.Type != (int)BlipType.Pickup2;
+                    m.Distance = Distance(here, pos);
+                    markers.Add(m);
+                }
+
+                bool routing = routeBlip != null;
+                if (routing && routeIsAuto && s.GameHasRoute) ClearRoute();   // the game shows only one route, and now it has its own
+                routing = routeBlip != null;
+                s.OnMission = Player.isOnMission;
+                Vehicle vehicle = me.isInVehicle() ? me.CurrentVehicle : null;
+                s.IsPassenger = vehicle != null && vehicle.GetPedOnSeat(VehicleSeat.Driver) != me;
+                s.OnRoad = vehicle == null || !(vehicle.Model.isBoat || vehicle.Model.isHelicopter);
+                s.PlayerHasRoute |= routing && !routeIsAuto;
+                s.GoingToPlace = routing && routeIsPlace;
+                s.GoingToMeeting = routing && routeIsAuto && !routeIsPlace;
+
+                int now = Environment.TickCount;
+                MapMarker place = highlightedPlace.Check(now, markers, s);
+                if (highlightedPlace.TargetIsGone && place == null && routeIsPlace) ClearRoute();   // the outing is over
+                MapMarker target = place ?? missionDestination.Check(now, markers, s);
+                string reason = place != null || target == null ? highlightedPlace.Reason : missionDestination.Reason;
+                if (target == null)
+                {
+                    if (logCalls && reason != lastPlaceReason) LogLine(reason);
+                    lastPlaceReason = reason;
+                    return;
+                }
+                lastPlaceReason = highlightedPlace.Reason;
+
+                Blip source;
+                if (!ScanBlipsById().TryGetValue(target.Id, out source)) return;
+                string label;
+                bool isMission;
+                if (!Classify(source, out label, out isMission)) label = "Destination";
+                if (logCalls) LogLine(reason + ": " + label + ", icon " + source.Icon + ", " + target.Distance.ToString("0") + " m");
+                SetRoute(NewEntry(label, place != null ? SectionServices : SectionMissions, source, source.Position, target.Distance));
+                routeIsAuto = routeBlip != null;
+                routeIsPlace = routeIsAuto && place != null;
+                if (routeIsAuto) routeSource = source;
+            }
+            catch (Exception ex)
+            {
+                destinationCheckBroken = true;
+                Notify("QuickGPS: route to agreed places unavailable (" + ex.Message + ")");
+            }
+        }
+
+        // QuickGPS's own marker. It can be put down again during a call, so it's recognised by where it is.
+        bool IsRouteMarker(BlipIcon icon, Vector3 pos)
+        {
+            return routeBlip != null && icon == BlipIcon.Misc_Destination && Math.Abs(pos.X - routeTarget.X) < 1.0f && Math.Abs(pos.Y - routeTarget.Y) < 1.0f;
         }
 
         // With LogCalls, writes each decision to scripts\QuickGPS_calls.txt.

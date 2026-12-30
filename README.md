@@ -61,6 +61,14 @@ If nothing shows up, check `ScriptHookDotNet.log` in the GTAIV folder.
 
 **Uninstall:** delete `scripts\QuickGPS.net.dll` and `scripts\QuickGPS.ini`.
 
+## Automatic routes
+
+- **After a phone call:** when you agree to meet a friend or date, the route goes to them, whoever called. It replaces a route or waypoint you chose before the call. Other markers that appear after a call don't.
+- **To the agreed place:** when you go to a strip club, bar, restaurant and so on with a friend, the game highlights that place but sets no route, so QuickGPS does, once your friend is with you. With several places of that kind, it takes the nearest. When you can choose between different kinds of places, as on some dates, it sets no route.
+- **In missions:** most missions set their own route, and QuickGPS leaves it alone. When a mission shows one destination without a route for four seconds, QuickGPS sets one, unless you have a route or waypoint of your own.
+
+To go somewhere else, pick another destination in the menu. The automatic route then stays away until the next arrangement. The first can be switched off with `RouteAfterCall`, the other two with `RouteToDestinations`, in `QuickGPS.ini` or under SETTINGS in the menu. The last two need version 1.2.0.59 of the game.
+
 ## Notes and limits
 
 - GTA IV only draws the GPS route line while you're in a vehicle. On foot, follow the yellow marker on the radar and the direction hint in the top-left.
