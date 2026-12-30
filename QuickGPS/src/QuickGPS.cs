@@ -217,6 +217,11 @@ namespace QuickGPS
         int lastFollow;
         bool routeIsAuto;      // set after a phone call or to an agreed place, not picked in the menu
         bool routeIsPlace;     // set to a place that the game highlights
+        bool routeIsObjective; // set to a marker of a mission
+        int routeSetAt;
+        int waypointId;        // the player's waypoint on the map, or 0
+        Vector3 waypointAt;
+        int waypointSetAt;
         readonly AutoRoute autoRoute = new AutoRoute();
         int lastCallCheck;
         bool callCheckBroken;
@@ -1325,6 +1330,7 @@ namespace QuickGPS
             routeBlip.Icon = BlipIcon.Misc_Destination;
             routeBlip.Color = BlipColor.Yellow;
             routeBlip.RouteActive = true;
+            routeSetAt = Environment.TickCount;
             routeLabel = target.Label;
             routeTarget = pos;
             routeSource = followTargets ? target.Source : null;
@@ -1346,6 +1352,7 @@ namespace QuickGPS
             routeSource = null;
             routeIsAuto = false;
             routeIsPlace = false;
+            routeIsObjective = false;
             routeLabel = null;
             routeHint = null;
         }
@@ -1427,6 +1434,22 @@ namespace QuickGPS
             return all;
         }
 
+        void SetAutoRoute(Entry target)
+        {
+            SetRoute(target);
+            routeIsAuto = routeBlip != null;
+            if (!routeIsAuto) return;
+            routeSource = target.Source;   // also without FollowMovingTargets, to see when it's gone
+            try
+            {
+                GTA.Native.Function.Call("SWITCH_OFF_WAYPOINT");   // a waypoint that the player sets later replaces this route
+            }
+            catch (Exception ex)
+            {
+                if (logCalls) LogLine("the waypoint stays: " + ex.Message);
+            }
+        }
+
         // Sets a route to the marker that the game adds when a meeting is arranged on the phone.
         void CheckCall(Vector3 me)
         {
@@ -1473,9 +1496,7 @@ namespace QuickGPS
                 string label;
                 bool isMission;
                 if (!Classify(source, out label, out isMission)) label = "Meeting point";
-                SetRoute(NewEntry(label, SectionMissions, source, source.Position, target.Distance));
-                routeIsAuto = routeBlip != null;
-                if (routeIsAuto) routeSource = source;   // also without FollowMovingTargets, to see when it's gone
+                SetAutoRoute(NewEntry(label, SectionMissions, source, source.Position, target.Distance));
             }
             catch (Exception ex)
             {
@@ -1501,7 +1522,9 @@ namespace QuickGPS
                 Vector3 here = me.Position;
                 Situation s = new Situation();
                 s.KnowsGameRoute = true;
+                bool wanted = Player.WantedLevel > 0;
                 List<MapMarker> markers = new List<MapMarker>();
+                int waypoint = 0;
                 foreach (GameMarker g in all)
                 {
                     BlipIcon icon = (BlipIcon)g.Icon;
@@ -1509,10 +1532,17 @@ namespace QuickGPS
                     if (IsRouteMarker(icon, pos)) continue;
                     if (icon == BlipIcon.Misc_Waypoint)
                     {
-                        s.PlayerHasRoute = true;
+                        waypoint = g.Id;
+                        if (waypoint != waypointId || Distance(pos, waypointAt) > 1.0f)
+                        {
+                            waypointSetAt = Environment.TickCount;
+                            if (routeIsAuto) ClearRoute();   // the player wants to go somewhere else
+                        }
+                        waypointAt = pos;
                         continue;
                     }
-                    if (g.HasRoute) s.GameHasRoute = true;
+                    if (g.HasRoute && g.Display == (int)BlipDisplay.Hidden) s.HiddenRoute = g.Id;
+                    else if (g.HasRoute) s.GameHasRoute = true;
                     // Safehouses and people with missions are only on the map, not on the radar.
                     if (g.Display != (int)BlipDisplay.ArrowAndMap && g.Display != (int)BlipDisplay.ArrowOnly) continue;
                     MapMarker m = new MapMarker();
@@ -1520,13 +1550,19 @@ namespace QuickGPS
                     m.Icon = g.Icon;
                     m.IsPlace = ServiceLabels.ContainsKey(icon) && icon != BlipIcon.Activity_Date;
                     m.Highlighted = !g.ShortRange;
-                    m.IsPoint = g.Type == (int)BlipType.Coordinate && PlausiblePosition(pos);
-                    m.IsObjective = !m.IsPlace && !g.Friendly && !g.ShortRange && icon != BlipIcon.Misc_Player && icon != BlipIcon.Misc_North
-                        && g.Type != (int)BlipType.Pickup && g.Type != (int)BlipType.Pickup2;
+                    bool onTarget = g.Type == (int)BlipType.Ped || g.Type == (int)BlipType.Vehicle;
+                    m.IsPoint = g.Type == (int)BlipType.Coordinate || g.Type == (int)BlipType.Contact;
+                    m.IsFriendly = onTarget && g.Friendly;
+                    m.IsObjective = !m.IsPlace && !g.ShortRange && icon != BlipIcon.Misc_Player && icon != BlipIcon.Misc_North
+                        && (m.IsPoint || onTarget) && PlausiblePosition(pos)
+                        && icon != BlipIcon.Misc_CopCar && !(onTarget && !g.Friendly && wanted);   // the police
+                    m.X = g.X;
+                    m.Y = g.Y;
                     m.Distance = Distance(here, pos);
                     markers.Add(m);
                 }
 
+                waypointId = waypoint;
                 bool routing = routeBlip != null;
                 if (routing && routeIsAuto && s.GameHasRoute) ClearRoute();   // the game shows only one route, and now it has its own
                 routing = routeBlip != null;
@@ -1534,14 +1570,18 @@ namespace QuickGPS
                 Vehicle vehicle = me.isInVehicle() ? me.CurrentVehicle : null;
                 s.IsPassenger = vehicle != null && vehicle.GetPedOnSeat(VehicleSeat.Driver) != me;
                 s.OnRoad = vehicle == null || !(vehicle.Model.isBoat || vehicle.Model.isHelicopter);
-                s.PlayerHasRoute |= routing && !routeIsAuto;
+                bool chosen = routing && !routeIsAuto;
+                s.PlayerHasRoute = chosen || waypoint != 0;
+                s.PlayerChoseAt = !chosen || (waypoint != 0 && unchecked(waypointSetAt - routeSetAt) > 0) ? waypointSetAt : routeSetAt;
                 s.GoingToPlace = routing && routeIsPlace;
-                s.GoingToMeeting = routing && routeIsAuto && !routeIsPlace;
+                s.GoingToObjective = routing && routeIsObjective;
+                s.GoingToMeeting = routing && routeIsAuto && !routeIsPlace && !routeIsObjective;
 
                 int now = Environment.TickCount;
                 MapMarker place = highlightedPlace.Check(now, markers, s);
                 if (highlightedPlace.TargetIsGone && place == null && routeIsPlace) ClearRoute();   // the outing is over
                 MapMarker target = place ?? missionDestination.Check(now, markers, s);
+                if (missionDestination.TargetIsGone && target == null && routeIsObjective) ClearRoute();   // e.g. the companion is back
                 string reason = place != null || target == null ? highlightedPlace.Reason : missionDestination.Reason;
                 if (target == null)
                 {
@@ -1555,12 +1595,14 @@ namespace QuickGPS
                 if (!ScanBlipsById().TryGetValue(target.Id, out source)) return;
                 string label;
                 bool isMission;
-                if (!Classify(source, out label, out isMission)) label = "Destination";
+                if (target.IsFriendly) label = source.Type == BlipType.Ped ? "Your companion" : "Your vehicle";
+                else if (!Classify(source, out label, out isMission)) label = "Destination";
                 if (logCalls) LogLine(reason + ": " + label + ", icon " + source.Icon + ", " + target.Distance.ToString("0") + " m");
-                SetRoute(NewEntry(label, place != null ? SectionServices : SectionMissions, source, source.Position, target.Distance));
-                routeIsAuto = routeBlip != null;
+                if (place == null && routeIsPlace) highlightedPlace.Forget();
+                missionDestination.Interrupt(s.HiddenRoute);
+                SetAutoRoute(NewEntry(label, place != null ? SectionServices : SectionMissions, source, source.Position, target.Distance));
                 routeIsPlace = routeIsAuto && place != null;
-                if (routeIsAuto) routeSource = source;
+                routeIsObjective = routeIsAuto && place == null;
             }
             catch (Exception ex)
             {

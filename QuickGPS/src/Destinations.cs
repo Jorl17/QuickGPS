@@ -5,7 +5,8 @@
 // - Highlighted places. Shops, bars and so on are on the map all the time, but at the edge of the radar
 //   only when they are near. When you agree to go to a strip club with a friend, the game highlights the
 //   strip clubs: they stay on the radar from any distance.
-// - Mission markers. Most missions set a route to their marker, but some don't.
+// - Mission markers. Most missions set a route to their marker, but some don't. For example, when the
+//   player loses a companion, the game often shows only the marker of that person.
 
 using System.Collections.Generic;
 
@@ -18,8 +19,10 @@ namespace QuickGPS
         public int Icon;
         public bool IsPlace;        // a shop, bar, safehouse and so on
         public bool Highlighted;    // on the radar from any distance
-        public bool IsObjective;    // of a mission: not a place, contact, companion or the player's own marker
+        public bool IsObjective;    // of a mission: not a place, the police or the player's own marker
+        public bool IsFriendly;     // a person or vehicle on the player's side
         public bool IsPoint;        // at a fixed point, not on a person or vehicle
+        public float X, Y;
         public float Distance;      // from the player
     }
 
@@ -30,9 +33,12 @@ namespace QuickGPS
         public bool OnRoad;         // not in a boat or helicopter
         public bool GameHasRoute;
         public bool KnowsGameRoute; // whether GameHasRoute could be read
+        public int HiddenRoute;     // the marker that has the game's route but is hidden at the moment, or 0
         public bool PlayerHasRoute; // the player chose a route or waypoint
+        public int PlayerChoseAt;   // when
         public bool GoingToMeeting; // the route still leads to the friend or date
-        public bool GoingToPlace;   // the route leads to the place that Check returned last
+        public bool GoingToPlace;   // the route leads to the place that HighlightedPlace returned last
+        public bool GoingToObjective;   // the route leads to the marker that MissionDestination returned last
     }
 
     // Finds the place that the player agreed to go to.
@@ -91,7 +97,7 @@ namespace QuickGPS
                 return null;
             }
             if (kind == handled) return null;
-            if (s.GoingToMeeting || s.GameHasRoute) return null;   // first to the friend, then to the place
+            if (s.GoingToMeeting || s.GoingToObjective || s.GameHasRoute) return null;   // first to the friend, then to the place
             handled = kind;
             if (s.PlayerHasRoute && !s.OnMission) return Refuse("place highlighted, but the player has a route");
             if (nearest.Distance < NearM) return Refuse("place highlighted, already close");
@@ -100,6 +106,9 @@ namespace QuickGPS
             return nearest;
         }
 
+        // Another route has replaced ours for a while. After it, we choose the place again.
+        public void Forget() { handled = None; }
+
         MapMarker Refuse(string why)
         {
             Reason = why;
@@ -107,48 +116,105 @@ namespace QuickGPS
         }
     }
 
-    // Finds the only place where a mission sends the player, when the mission has no route.
+    // Finds the only place, person or vehicle to which a mission sends the player, when the mission has no
+    // route. A marker comes before a route or waypoint that the player chose before it appeared.
     class MissionDestination
     {
-        const int SettleMs = 4000;    // a mission can set its route a little later than its marker
+        const int SettleMs = 2000;    // the game can change several markers one after the other
         const float NearM = 60.0f;
+        const float MovedM = 3.0f;    // a target that is not friendly and moved this far is one to chase
 
-        readonly Dictionary<int, bool> handled = new Dictionary<int, bool>();
-        int candidate, since;
-        bool hasCandidate;
+        class Known
+        {
+            public int Seen;          // when it appeared
+            public bool Handled;      // we already decided about it
+        }
+
+        Dictionary<int, Known> known = new Dictionary<int, Known>();
+        MapMarker candidate;
+        int since;
+        int target;                   // the last marker that we returned
+        int interrupted;              // the marker from which our route took the game's route
 
         public string Reason = "";
+        public bool TargetIsGone;     // the marker of the route is not shown any more
+
+        // The player gets back to this marker after our route.
+        public void Interrupt(int id) { if (id != 0) interrupted = id; }
 
         public MapMarker Check(int now, List<MapMarker> markers, Situation s)
         {
-            MapMarker only = null;
-            int count = 0;
-            foreach (MapMarker m in markers)
+            Dictionary<int, Known> shown = new Dictionary<int, Known>();
+            MapMarker objective = null, friend = null, earlier = null;
+            int objectives = 0, friends = 0;
+            if (s.OnMission)
             {
-                if (!m.IsObjective) continue;
-                count++;
-                only = m;
+                foreach (MapMarker m in markers)
+                {
+                    if (!m.IsObjective) continue;
+                    Known k;
+                    if (!known.TryGetValue(m.Id, out k))
+                    {
+                        k = new Known();
+                        k.Seen = now;
+                    }
+                    shown[m.Id] = k;
+                    if (m.Id == interrupted) earlier = m;
+                    if (m.IsFriendly)
+                    {
+                        friends++;
+                        friend = m;
+                    }
+                    else
+                    {
+                        objectives++;
+                        objective = m;
+                    }
+                }
             }
-            if (!s.OnMission) handled.Clear();
-            if (count != 1 || !only.IsPoint || !s.OnMission || !s.OnRoad || s.IsPassenger || !s.KnowsGameRoute || s.GameHasRoute || s.PlayerHasRoute
-                || s.GoingToMeeting || s.GoingToPlace || handled.ContainsKey(only.Id))
+            else interrupted = 0;
+            known = shown;   // a marker that was hidden and is shown again counts as new
+            TargetIsGone = s.GoingToObjective && !known.ContainsKey(target);
+
+            MapMarker only = earlier != null ? earlier : objectives == 1 ? objective : objectives == 0 && friends == 1 ? friend : null;
+            if (only == null || !s.OnRoad || s.IsPassenger || !s.KnowsGameRoute || s.GameHasRoute || s.GoingToMeeting
+                || (s.GoingToPlace && !only.IsFriendly) || (s.GoingToObjective && only.Id == target))
             {
-                hasCandidate = false;
+                candidate = null;
                 return null;
             }
-            if (!hasCandidate || candidate != only.Id)
+            Known state = known[only.Id];
+            if (only.Distance < NearM)
             {
-                hasCandidate = true;
-                candidate = only.Id;
+                state.Handled = false;   // when it moves away again, it needs a route again
+                candidate = null;
+                return null;
+            }
+            if (state.Handled) return null;
+            if (s.PlayerHasRoute && unchecked(s.PlayerChoseAt - state.Seen) > 0)
+            {
+                state.Handled = true;
+                return null;
+            }
+            if (candidate == null || candidate.Id != only.Id || (!only.IsPoint && !only.IsFriendly && Moved(candidate, only)))
+            {
+                candidate = only;
                 since = now;
                 return null;
             }
             if (unchecked(now - since) < SettleMs) return null;
-            handled[only.Id] = true;
-            hasCandidate = false;
-            if (only.Distance < NearM) return null;
-            Reason = "route to the marker of the mission";
+            state.Handled = true;
+            candidate = null;
+            if (only.Id == interrupted) interrupted = 0;
+            target = only.Id;
+            Reason = only.IsFriendly ? "route to the companion" : "route to the marker of the mission";
             return only;
+        }
+
+        static bool Moved(MapMarker a, MapMarker b)
+        {
+            float dx = a.X - b.X, dy = a.Y - b.Y;
+            return dx * dx + dy * dy > MovedM * MovedM;
         }
     }
 }
