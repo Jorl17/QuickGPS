@@ -239,6 +239,14 @@ namespace QuickGPS
         readonly MissionDestination missionDestination = new MissionDestination();
         readonly Meeting meeting = new Meeting();
         readonly PlayClock clock = new PlayClock();   // for all decisions about automatic routes
+        // The map is watched on another thread while the game is paused.
+        const int WatchMs = 50, PausedMs = 300;
+        System.Threading.Timer mapWatch;
+        readonly object mapGate = new object();
+        readonly WaypointWatch waypointWatch = new WaypointWatch();
+        GameMarkers mapMarkers;
+        volatile int lastTick;
+        volatile bool waypointSetOnMap;
         int lastDestinationCheck;
         bool destinationCheckBroken;
         string lastPlaceReason = "";
@@ -317,7 +325,15 @@ namespace QuickGPS
         void OnTick(object sender, EventArgs e)
         {
             UpdateDrain();
-            clock.Tick(Environment.TickCount);
+            lastTick = Environment.TickCount;
+            clock.Tick(lastTick);
+            if (mapWatch == null) mapWatch = new System.Threading.Timer(new TimerCallback(WatchMap), null, WatchMs, WatchMs);
+            if (waypointSetOnMap)
+            {
+                waypointSetOnMap = false;
+                ClearRoute("the player set a waypoint on the map");
+                meeting.Stop();
+            }
 
             Ped me = Player.Character;
             if (!Game.Exists(me))
@@ -1499,10 +1515,12 @@ namespace QuickGPS
                     m.Distance = Distance(me, pos);
                     m.OnVehicle = b.Type == BlipType.Vehicle;
                     m.IsMeeting = icon == BlipIcon.Activity_Date || MissionLabels.ContainsKey(icon);
-                    m.IsArranged = m.IsMeeting && b.Type == BlipType.Contact;   // the marker of a stranger on the street is on a person
+                    bool isContact = m.IsMeeting && b.Type == BlipType.Contact;   // the marker of a stranger on the street is on a person
+                    m.IsArranged = isContact && PickUps.IsWaiting(icon);
                     m.Ignore = icon == BlipIcon.Misc_Waypoint || icon == BlipIcon.Misc_Player || icon == BlipIcon.Misc_North
                         || IsRouteMarker(icon, pos) || (ServiceLabels.ContainsKey(icon) && !m.IsMeeting) || !PlausiblePosition(pos)
-                        || (b.Type == BlipType.Ped && !m.IsMeeting && Player.WantedLevel > 0);   // the police
+                        || (b.Type == BlipType.Ped && !m.IsMeeting && Player.WantedLevel > 0)   // the police
+                        || (isContact && !m.IsArranged);   // a person who has a mission
                     markers.Add(m);
                     if (logCalls && loggedMarkers.Add(id))
                         LogLine("  marker: icon " + icon + ", type " + b.Type + ", colour " + b.Color + ", at " + pos.X.ToString("0") + ", " + pos.Y.ToString("0") + ", " + m.Distance.ToString("0") + " m" + (m.Ignore ? ", ignored" : ""));
@@ -1514,7 +1532,7 @@ namespace QuickGPS
 
                 Blip source = byId[target.Id];
                 if (target.IsArranged) meeting.Start(clock.Now, (int)source.Icon, target.X, target.Y);
-                if (routeIsAuto && Distance(source.Position, routeTarget) < 1.0f) return;   // the route is already back
+                if (routeBlip != null && routeIsAuto && Distance(source.Position, routeTarget) < 1.0f) return;   // the route is already back
                 string label;
                 bool isMission;
                 if (!Classify(source, out label, out isMission)) label = "Meeting point";
@@ -1525,6 +1543,39 @@ namespace QuickGPS
                 callCheckBroken = true;
                 Notify("QuickGPS: route after a phone call unavailable (" + ex.Message + ")");
             }
+        }
+
+        // A waypoint removes our route. The map shows that at once, and OnTick does the rest after the pause.
+        void WatchMap(object state)
+        {
+            if (!Monitor.TryEnter(mapGate)) return;
+            try
+            {
+                bool paused = Since(lastTick) > PausedMs;
+                if (!paused || routeBlip == null)
+                {
+                    waypointWatch.Check(false, 0);
+                    return;
+                }
+                if (mapMarkers == null) mapMarkers = new GameMarkers();   // its buffers are for one thread
+                List<GameMarker> all = mapMarkers.Scan();
+                if (all == null) return;
+                int waypoint = 0;
+                GameMarker ours = null;
+                foreach (GameMarker g in all)
+                {
+                    if (g.Icon == (int)BlipIcon.Misc_Waypoint) waypoint = g.Id;
+                    else if (IsRouteMarker((BlipIcon)g.Icon, new Vector3(g.X, g.Y, g.Z))) ours = g;
+                }
+                if (!waypointWatch.Check(true, waypoint)) return;
+                waypointSetOnMap = true;
+                if (ours != null && Since(lastTick) > PausedMs) mapMarkers.Hide(ours);
+            }
+            catch (Exception)
+            {
+                mapWatch.Change(Timeout.Infinite, Timeout.Infinite);   // an error on this thread would end the game
+            }
+            finally { Monitor.Exit(mapGate); }
         }
 
         // ---------------------------------------------------------------- route to agreed places and mission markers
@@ -1558,7 +1609,7 @@ namespace QuickGPS
                         if (waypoint != waypointId || Distance(pos, waypointAt) > 1.0f)
                         {
                             waypointSetAt = clock.Now;
-                            if (routeIsAuto) ClearRoute("the player set a waypoint");
+                            ClearRoute("the player set a waypoint");
                         }
                         waypointAt = pos;
                         continue;

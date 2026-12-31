@@ -138,6 +138,9 @@ namespace QuickGPS
             this.y = y;
         }
 
+        // The player does not want to go there now.
+        public void Stop() { active = false; }
+
         public MapMarker Check(int now, List<MapMarker> markers, Situation s)
         {
             if (s.PlayerHasRoute || s.GoingToPlace) active = false;   // the player wants to go somewhere else, or the friend is there
