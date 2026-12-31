@@ -52,6 +52,7 @@ namespace QuickGPS
         int kind = None, since;       // the icon of all highlighted places, and since when
         int handled = None;           // the kind for which we already decided
         int target;                   // the last place that we returned
+        float targetX, targetY;
 
         public string Reason = "";
         public bool TargetIsGone;     // the place of the route is not highlighted any more
@@ -59,14 +60,15 @@ namespace QuickGPS
         public MapMarker Check(int now, List<MapMarker> markers, Situation s)
         {
             int count = 0, icon = None;
-            bool sameKind = true, targetIsHere = false;
-            MapMarker nearest = null;
+            bool sameKind = true;
+            MapMarker nearest = null, here = null;
             foreach (MapMarker m in markers)
             {
                 if (!m.IsPlace || !m.Highlighted) continue;
                 if (count++ == 0) icon = m.Icon;
                 else if (m.Icon != icon) sameKind = false;
-                if (m.Id == target) targetIsHere = true;
+                // The game can remove the marker of a place and add a new one at the same point.
+                if (m.Id == target || (here == null && m.X == targetX && m.Y == targetY)) here = m;
                 if (nearest == null || m.Distance < nearest.Distance) nearest = m;
             }
             // Outside missions, the game also highlights a whole kind of shop when it explains it.
@@ -83,8 +85,10 @@ namespace QuickGPS
                 if (!s.OnMission) handled = kind;   // it was there before the game was loaded
             }
             // On another island, the game highlights the places there instead, so we choose again.
-            TargetIsGone = s.GoingToPlace && !targetIsHere;
-            if (TargetIsGone) handled = None;
+            TargetIsGone = s.GoingToPlace && here == null;
+            if (s.GoingToPlace && here != null) target = here.Id;
+            // A route of the game replaces ours, so we choose again after it.
+            if (TargetIsGone || (s.GoingToPlace && s.GameHasRoute)) handled = None;
             if (unchecked(now - since) < SettleMs) return null;
             if (kind == None)
             {
@@ -99,10 +103,13 @@ namespace QuickGPS
             if (kind == handled) return null;
             if (s.GoingToMeeting || s.GoingToObjective || s.GameHasRoute) return null;   // first to the friend, then to the place
             handled = kind;
-            if (s.PlayerHasRoute && !s.OnMission) return Refuse("place highlighted, but the player has a route");
+            bool choseLater = unchecked(s.PlayerChoseAt - since) > 0;
+            if (s.PlayerHasRoute && (!s.OnMission || choseLater)) return Refuse("place highlighted, but the player has a route");
             if (nearest.Distance < NearM) return Refuse("place highlighted, already close");
             Reason = "route to the highlighted place";
             target = nearest.Id;
+            targetX = nearest.X;
+            targetY = nearest.Y;
             return nearest;
         }
 

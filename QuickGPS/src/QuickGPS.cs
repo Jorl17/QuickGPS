@@ -1311,7 +1311,7 @@ namespace QuickGPS
         // draws GPS routes while you're in a vehicle; on foot the marker plus the on-screen hint guide you.
         void SetRoute(Entry target)
         {
-            ClearRoute();
+            ClearRoute("another route is set");
             Vector3 pos = target.Position;
             if (!PlausiblePosition(pos) && target.Source != null && Game.Exists(target.Source))
                 pos = target.Source.Position;
@@ -1321,15 +1321,12 @@ namespace QuickGPS
                 return;
             }
 
-            routeBlip = Blip.AddBlip(pos);
+            routeBlip = AddRouteMarker(pos);
             if (routeBlip == null)
             {
                 Notify("QuickGPS: could not set a route");
                 return;
             }
-            routeBlip.Icon = BlipIcon.Misc_Destination;
-            routeBlip.Color = BlipColor.Yellow;
-            routeBlip.RouteActive = true;
             routeSetAt = Environment.TickCount;
             routeLabel = target.Label;
             routeTarget = pos;
@@ -1341,8 +1338,20 @@ namespace QuickGPS
             Notify("GPS set: " + target.Label + " (" + FormatDistance(target.Distance) + ")");
         }
 
-        void ClearRoute()
+        static Blip AddRouteMarker(Vector3 pos)
         {
+            Blip marker = Blip.AddBlip(pos);
+            if (marker == null) return null;
+            marker.Icon = BlipIcon.Misc_Destination;
+            marker.Color = BlipColor.Yellow;
+            marker.RouteActive = true;
+            return marker;
+        }
+
+        // The reason is for the log.
+        void ClearRoute(string reason)
+        {
+            if (routeBlip != null && logCalls) LogLine("route to " + routeLabel + " removed: " + reason);
             if (routeBlip != null && Game.Exists(routeBlip))
             {
                 routeBlip.RouteActive = false;
@@ -1362,9 +1371,9 @@ namespace QuickGPS
             if (routeBlip == null) return;
             if (!Game.Exists(routeBlip))
             {
-                routeBlip = null;
-                routeHint = null;
-                return;
+                bool restored = routeIsAuto && routeToDestinations && !destinationCheckBroken && gameMarkers != null && gameMarkers.Available;
+                if (!restored) ClearRoute("the game removed the marker");
+                return;   // CheckDestinations restores an automatic route
             }
             FollowTarget();
             if (routeBlip == null) return;
@@ -1374,7 +1383,7 @@ namespace QuickGPS
                 Notify("QuickGPS: arrived at " + routeLabel);
                 Tone(1, false);
                 secondToneAt = Environment.TickCount + 180;
-                ClearRoute();
+                ClearRoute("arrived");
                 return;
             }
             routeHint = showRouteHint ? routeLabel + "  " + FormatDistance(dist) + "  " + DirectionTo(me, routeTarget) : null;
@@ -1387,7 +1396,9 @@ namespace QuickGPS
             if (routeSource == null || Since(lastFollow) < 1500) return;
             if (!Game.Exists(routeSource))
             {
-                if (routeIsAuto) ClearRoute();   // e.g. the friend got in, or the meeting was cancelled
+                // For example, the friend got in or the meeting was cancelled. CheckDestinations decides about a
+                // place, because the game can add a new marker for it.
+                if (routeIsAuto && !routeIsPlace) ClearRoute("the marker of the destination is gone");
                 routeSource = null;   // e.g. the encounter started; keep the marker where it is
                 return;
             }
@@ -1395,11 +1406,8 @@ namespace QuickGPS
             Vector3 now = routeSource.Position;
             if (!PlausiblePosition(now) || Distance(now, routeTarget) < 20.0f) return;
             lastFollow = Environment.TickCount;
-            Blip moved = Blip.AddBlip(now);
+            Blip moved = AddRouteMarker(now);
             if (moved == null) return;
-            moved.Icon = BlipIcon.Misc_Destination;
-            moved.Color = BlipColor.Yellow;
-            moved.RouteActive = true;
             if (routeBlip != null && Game.Exists(routeBlip))
             {
                 routeBlip.RouteActive = false;
@@ -1536,7 +1544,7 @@ namespace QuickGPS
                         if (waypoint != waypointId || Distance(pos, waypointAt) > 1.0f)
                         {
                             waypointSetAt = Environment.TickCount;
-                            if (routeIsAuto) ClearRoute();   // the player wants to go somewhere else
+                            if (routeIsAuto) ClearRoute("the player set a waypoint");
                         }
                         waypointAt = pos;
                         continue;
@@ -1564,8 +1572,6 @@ namespace QuickGPS
 
                 waypointId = waypoint;
                 bool routing = routeBlip != null;
-                if (routing && routeIsAuto && s.GameHasRoute) ClearRoute();   // the game shows only one route, and now it has its own
-                routing = routeBlip != null;
                 s.OnMission = Player.isOnMission;
                 Vehicle vehicle = me.isInVehicle() ? me.CurrentVehicle : null;
                 s.IsPassenger = vehicle != null && vehicle.GetPedOnSeat(VehicleSeat.Driver) != me;
@@ -1579,9 +1585,16 @@ namespace QuickGPS
 
                 int now = Environment.TickCount;
                 MapMarker place = highlightedPlace.Check(now, markers, s);
-                if (highlightedPlace.TargetIsGone && place == null && routeIsPlace) ClearRoute();   // the outing is over
+                if (highlightedPlace.TargetIsGone && place == null && routeIsPlace) ClearRoute("the place is not highlighted any more");   // the outing is over
                 MapMarker target = place ?? missionDestination.Check(now, markers, s);
-                if (missionDestination.TargetIsGone && target == null && routeIsObjective) ClearRoute();   // e.g. the companion is back
+                if (missionDestination.TargetIsGone && target == null && routeIsObjective) ClearRoute("the marker of the mission is gone");   // e.g. the companion is back
+                if (routeIsAuto && s.GameHasRoute) ClearRoute("the game has its own route");   // the game shows only one route
+                if (target == null && routeIsAuto && !Game.Exists(routeBlip))
+                {
+                    Blip again = AddRouteMarker(routeTarget);
+                    if (again != null) routeBlip = again;
+                    if (logCalls) LogLine("the game removed the marker of the route to " + routeLabel + ", so it is set again");
+                }
                 string reason = place != null || target == null ? highlightedPlace.Reason : missionDestination.Reason;
                 if (target == null)
                 {
@@ -1630,7 +1643,11 @@ namespace QuickGPS
         static void LogLine(string text)
         {
             string path = System.IO.Path.Combine(System.IO.Path.Combine(Environment.CurrentDirectory, "scripts"), "QuickGPS_calls.txt");
-            System.IO.File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + " " + text + Environment.NewLine);
+            try
+            {
+                System.IO.File.AppendAllText(path, DateTime.Now.ToString("HH:mm:ss") + " " + text + Environment.NewLine);
+            }
+            catch (System.IO.IOException) { }   // a route works without the log
         }
 
         static readonly string[] DirectionNames = { "ahead", "ahead-left", "left", "behind-left", "behind", "behind-right", "right", "ahead-right" };
