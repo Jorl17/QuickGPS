@@ -63,8 +63,8 @@ If nothing shows up, check `ScriptHookDotNet.log` in the GTAIV folder.
 
 ## Automatic routes
 
-- **After a phone call:** when you agree to meet a friend or date, the route goes to them, whoever called. Other markers that appear after a call only get a route when you have none.
-- **To the agreed place:** when you go to a strip club, bar, restaurant and so on with a friend, the game highlights that place but sets no route, so QuickGPS does, once your friend is with you. With several places of that kind, it takes the nearest. When you can choose between different kinds of places, as on some dates, it sets no route.
+- **After a phone call:** when you agree to meet a friend or date, the route goes to them, whoever called. Other markers that appear after a call only get a route when you have none. If the marker of a friend or date goes away and comes back at the same point, the route comes back too.
+- **To the agreed place:** when you go to a strip club, bar, restaurant and so on with a friend, the game highlights that place but sets no route, so QuickGPS does, once your friend is with you. With several places of that kind, it takes the nearest. Shops that the game highlights, such as gun shops, do not count. When you can choose between different kinds of places, as on some dates, it sets no route.
 - **In missions:** most missions set their own route, and QuickGPS leaves it alone. When a mission shows one destination without a route, QuickGPS sets one. The same goes for a companion or car that you left behind. If they move, the route follows.
 
 The newest choice wins. An automatic route replaces an older route and removes your waypoint. To go somewhere else, set a waypoint or pick another destination in the menu. The automatic route then stays away until the game sends you somewhere again. The first can be switched off with `RouteAfterCall`, the other two with `RouteToDestinations`, in `QuickGPS.ini` or under SETTINGS in the menu. The last two need version 1.2.0.59 of the game.
